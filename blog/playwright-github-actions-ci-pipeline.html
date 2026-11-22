@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="index,follow">
+<meta name="theme-color" content="#0d1726">
+<link rel="stylesheet" href="/blog/blog.css">
+<title>Build a Reliable Playwright CI Pipeline with GitHub Actions | QAFlex Studio</title>
+<meta name="description" content="Configure Playwright tests in GitHub Actions with reproducible installs, trace artifacts, sensible retries, and practical pull-request quality gates.">
+<link rel="canonical" href="https://qaflex-studio-site.pages.dev/blog/playwright-github-actions-ci-pipeline.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Build a Reliable Playwright CI Pipeline with GitHub Actions">
+<meta property="og:description" content="A practical GitHub Actions workflow for stable Playwright CI, failure evidence, and release confidence.">
+<meta property="og:url" content="https://qaflex-studio-site.pages.dev/blog/playwright-github-actions-ci-pipeline.html">
+</head>
+<body>
+<header class="site-header"><div class="wrap nav"><a class="brand" href="/">QA<span>FLEX</span> STUDIO</a><nav class="nav-links" aria-label="Main navigation"><a href="/blog/">Blog</a><a href="/tools.html">Free QA Tools</a><a href="/#free-resources">Checklists</a></nav></div></header>
+<section class="hero"><div class="wrap"><div class="eyebrow">CI/CD and Playwright</div><h1>Build a Reliable Playwright CI Pipeline with GitHub Actions</h1><p>Make browser automation a dependable pull-request signal with repeatable dependencies, targeted evidence, and clear failure policies.</p><p class="meta">QAFlex Studio · 22 November 2026 · 10-minute read</p></div></section>
+<main class="section"><div class="wrap"><article class="article">
+<p>A Playwright suite that passes locally but fails unpredictably in CI slows reviews and erodes trust. A reliable pipeline needs more than a command that starts tests: it needs a controlled runtime, an available application, isolated test data, actionable artifacts, and a team agreement on what should block a merge.</p>
+<h2>1. Decide what CI should prove</h2>
+<p>Separate a fast pull-request gate from broader regression coverage. A practical pull-request gate checks essential user journeys and high-risk changes, while scheduled or pre-release runs can cover additional browsers, devices, and longer workflows. Keep each test mapped to a meaningful product risk, not simply a line-count target.</p>
+<ul><li><strong>Pull requests:</strong> focused Chromium smoke tests, critical API checks, and fast feedback.</li><li><strong>Main branch:</strong> broader regression and selected cross-browser checks.</li><li><strong>Release candidates:</strong> environment-specific integrations, accessibility states, and manual risk review.</li></ul>
+<p>Start with a suite that produces a trustworthy result. Expand only when runtime and diagnostic quality remain acceptable.</p>
+<h2>2. Make the environment reproducible</h2>
+<p>Commit a package lockfile and use <code>npm ci</code> instead of an unconstrained install. Choose a supported Node.js major version that is compatible with your Playwright dependencies. Install Playwright browsers and required operating-system dependencies in CI, and ensure the application under test is ready before tests start.</p>
+<p>The example below assumes a Node.js application with a working <code>npm run start:test</code> script that serves the site at <code>http://127.0.0.1:3000</code>. Adapt the script and port to your project. If testing a deployed environment, replace <code>webServer</code> with a securely configured <code>baseURL</code> and verify environment availability.</p>
+<h2>3. Configure Playwright for useful failure evidence</h2>
+<pre><code>import { defineConfig, devices } from '@playwright/test';
+
+export default defineConfig({
+  testDir: './tests',
+  fullyParallel: true,
+  forbidOnly: !!process.env.CI,
+  retries: process.env.CI ? 1 : 0,
+  workers: process.env.CI ? 2 : undefined,
+  reporter: [
+    ['list'],
+    ['html', { open: 'never' }],
+    ['junit', { outputFile: 'test-results/junit.xml' }]
+  ],
+  use: {
+    baseURL: 'http://127.0.0.1:3000',
+    trace: 'on-first-retry',
+    screenshot: 'only-on-failure',
+    video: 'retain-on-failure'
+  },
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } }
+  ],
+  webServer: {
+    command: 'npm run start:test',
+    url: 'http://127.0.0.1:3000',
+    reuseExistingServer: !process.env.CI,
+    timeout: 120_000
+  }
+});</code></pre>
+<p><code>forbidOnly</code> prevents accidental committed <code>test.only</code> from silently shrinking coverage. A single retry helps capture traces for intermittent failures, but the original failure still deserves investigation. <code>fullyParallel</code> requires independent tests and data; remove it if your suite is not ready for parallel execution.</p>
+<h2>4. Add a GitHub Actions workflow</h2>
+<p>Save the following as <code>.github/workflows/playwright.yml</code>. It checks out the repository, installs locked dependencies, installs the Chromium browser with system dependencies, runs tests, and uploads reports even when tests fail.</p>
+<pre><code>name: Playwright CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test --project=chromium
+
+      - name: Upload Playwright evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-evidence
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+          if-no-files-found: warn</code></pre>
+<p>Review the current supported versions of GitHub Actions and Node.js before copying this workflow into a production repository; pin actions to reviewed commit SHAs where your organization's supply-chain policy requires it. The workflow intentionally does not deploy, modify production data, or expose secrets.</p>
+<h2>5. Keep tests independent and safe</h2>
+<p>Parallel workers must not edit the same account or record unless the test explicitly covers concurrency. Generate unique synthetic records, create data through authorized test APIs, and clean up with guarded teardown. Prefer dedicated CI accounts with least privilege. Do not run destructive tests against production systems.</p>
+<p>Use GitHub Actions secrets for credentials and configure them only for trusted workflows. Be especially careful with pull requests from forks: untrusted code must not receive privileged credentials. Avoid writing tokens, personal information, or sensitive HTML into logs, screenshots, traces, and uploaded artifacts.</p>
+<h2>6. Diagnose failures instead of increasing timeouts</h2>
+<p>When a test fails, first inspect the trace and screenshot, then identify whether the failure is caused by the application, the test, the environment, or test-data interference. Playwright's auto-waiting and web-first assertions are usually preferable to fixed sleeps.</p>
+<pre><code>import { test, expect } from '@playwright/test';
+
+test('search results are visible', async ({ page }) =&gt; {
+  await page.goto('/search');
+  await page.getByRole('searchbox').fill('building code');
+  await page.getByRole('button', { name: 'Search' }).click();
+  await expect(page.getByRole('heading', { name: 'Results' }))
+    .toBeVisible();
+});</code></pre>
+<p>The example assumes those accessible names and routes exist in your application. Prefer user-facing roles and names over brittle CSS selectors. If the result list loads asynchronously, assert the specific content or loading completion that represents success rather than sleeping for an arbitrary number of seconds.</p>
+<h2>7. Define a merge policy for flaky tests</h2>
+<p>A retry that passes is evidence of instability, not proof of a healthy test. Track flaky cases by owner and cause, prioritize recurring failures in shared components, and avoid silently ignoring them. If temporary quarantine is necessary, document the business risk, link the defect, and set a review date. A critical broken journey should not be waived just to restore a green build.</p>
+<p>Consider tracking first-run pass rate, flaky-test frequency, median pipeline duration, failure categories, and time to diagnosis. These measures are more informative than total test count alone.</p>
+<h2>8. Scale carefully with sharding</h2>
+<p>Once the suite is stable, Playwright supports splitting work across independent CI jobs using <code>--shard=1/3</code>, <code>--shard=2/3</code>, and <code>--shard=3/3</code>. Each shard must have its own environment assumptions, safe test data, and uniquely named artifacts. If you need a unified HTML report, configure blob reporting and merge reports after all shards finish. Do not add sharding merely to conceal slow or redundant tests.</p>
+<h2>Pipeline readiness checklist</h2>
+<ul>
+<li>Lock dependencies and verify Node.js and Playwright compatibility.</li>
+<li>Wait for the application to be ready before starting browser tests.</li>
+<li>Run a small, risk-based pull-request gate.</li>
+<li>Prevent committed focused tests and accidental skipped coverage.</li>
+<li>Use isolated synthetic data and least-privilege accounts.</li>
+<li>Capture traces, screenshots, and sanitized test reports on failure.</li>
+<li>Investigate retry passes and review quarantined tests.</li>
+<li>Keep CI artifacts on a limited retention schedule.</li>
+<li>Expand browsers and shards only after the baseline is dependable.</li>
+</ul>
+<div class="callout"><strong>Free QAFlex Studio resources</strong><p>Use the <a href="/resources/qaflex-playwright-reliability-checklist.pdf">Playwright Reliability Checklist (PDF)</a> to review test stability and the <a href="/resources/qaflex-release-readiness-checklist.pdf">Release Readiness Checklist (PDF)</a> when deciding whether CI evidence supports a release.</p></div>
+<h2>Related guides and documentation</h2>
+<p>Continue with <a href="/blog/reduce-flaky-playwright-tests.html">How to Reduce Flaky Playwright Tests</a>, <a href="/blog/playwright-accessibility-testing-axe-core.html">Practical Accessibility Testing with Playwright and axe-core</a>, and <a href="/blog/qa-release-readiness-checklist.html">A Practical QA Release Readiness Checklist</a>. See the official <a href="https://playwright.dev/docs/ci-intro">Playwright CI guide</a>, <a href="https://playwright.dev/docs/test-retries">retry documentation</a>, and <a href="https://docs.github.com/en/actions">GitHub Actions documentation</a> for current platform details.</p>
+<p class="muted">Code examples are illustrative and must be adapted to your application's scripts, security policy, and dependency versions. A passing CI run supports a release decision but cannot replace broader testing and risk assessment.</p>
+<p><a href="/blog/">Back to the QAFlex Studio Blog</a></p>
+</article></div></main>
+<footer class="footer"><div class="wrap">© 2026 QAFlex Studio · <a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="/contact.html">Contact</a></div></footer>
+</body></html>
