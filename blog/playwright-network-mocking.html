@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="index,follow">
+<meta name="theme-color" content="#0d1726">
+<link rel="stylesheet" href="/blog/blog.css">
+<title>Test API Failure States in Playwright with Network Mocking | QAFlex Studio</title>
+<meta name="description" content="Use Playwright network interception to test loading, empty, error, and recovery states with deterministic API responses and clear test boundaries.">
+<link rel="canonical" href="https://qaflex-studio-site.pages.dev/blog/playwright-network-mocking.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Test API Failure States in Playwright with Network Mocking">
+<meta property="og:description" content="Use Playwright network interception to test loading, empty, error, and recovery states with deterministic API responses and clear test boundaries.">
+<meta property="og:url" content="https://qaflex-studio-site.pages.dev/blog/playwright-network-mocking.html">
+</head>
+<body>
+<header class="site-header"><div class="wrap nav"><a class="brand" href="/">QA<span>FLEX</span> STUDIO</a><nav class="nav-links" aria-label="Main navigation"><a href="/blog/">Blog</a><a href="/tools.html">Free QA Tools</a><a href="/#free-resources">Checklists</a></nav></div></header>
+<section class="hero"><div class="wrap"><div class="eyebrow">Playwright and API testing</div><h1>Test API Failure States in Playwright with Network Mocking</h1><p>Exercise difficult browser states without waiting for a real backend to fail.</p><p class="meta">QAFlex Studio | 28 November 2026 | 7-minute read</p></div></section>
+<main class="section"><div class="wrap"><article class="article">
+<p>Many browser regression suites cover a successful API response but rarely exercise the experience of a customer facing an outage. Network mocking lets QA engineers reproduce these states deliberately. It is particularly useful for error banners, retry controls, empty lists and loading indicators that are otherwise difficult to reproduce consistently.</p>
+<h2>1. Choose the right boundary</h2>
+<p>Intercept the browser request when the risk is how the interface reacts to a response. Keep real API tests for authentication, authorization, persistence, schema compatibility and integration behavior. A mocked response cannot demonstrate that the actual server returns that response or enforces its security rules.</p>
+<p>For an order history page, agree on the expected behavior for a populated list, an empty list, a temporary server failure, an expired session and a network interruption. Document whether the application retries automatically, exposes a manual retry or redirects the user. These decisions determine the assertions.</p>
+<h2>2. Build deterministic response fixtures</h2>
+<p>The examples use JavaScript with <code>@playwright/test</code> and assume a configured baseURL, an authenticated test session where required, and a client-rendered orders page that fetches <code>/api/orders</code> once on entry. The hypothetical contract returns an object containing an orders array. Accessible names, messages and retry behavior must be adapted to the actual application. Register routes before navigation so the initial request is intercepted.</p>
+<pre><code>import { test, expect } from '@playwright/test';
+
+const endpoint = '**/api/orders';
+const order = { id: 'order-101', status: 'shipped' };
+
+test('empty orders have a useful message', async ({ page }) =&gt; {
+  await page.route(endpoint, route =&gt;
+    route.fulfill({ status: 200, json: { orders: [] } })
+  );
+  await page.goto('/orders');
+  await expect(page.getByText('No orders yet')).toBeVisible();
+});
+
+test('server failure can be recovered by retrying', async ({ page }) =&gt; {
+  let calls = 0;
+  await page.route(endpoint, async route =&gt; {
+    calls++;
+    if (calls === 1) {
+      await route.fulfill({
+        status: 503, json: { message: 'Service unavailable' }
+      });
+    } else {
+      await route.fulfill({
+        status: 200, json: { orders: [order] }
+      });
+    }
+  });
+  await page.goto('/orders');
+  await expect(page.getByRole('alert')).toContainText('Unable to load orders');
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByText('order-101', { exact: true })).toBeVisible();
+  expect(calls).toBe(2);
+});</code></pre>
+<p>The retry example assumes no automatic retries or background polling. If the application does either, model that policy explicitly rather than relying on a fixed request count. The test verifies both the visible failure and recovery; checking only the HTTP response would miss a broken retry button. Use synthetic fixtures and keep them aligned with the documented API contract.</p>
+<h2>3. Test loading without arbitrary sleeps</h2>
+<p>A fixed delay can make a loading-state test slow and unreliable. Instead, hold the response until the loading indicator has been observed. The following example uses a promise as a gate and releases it in a finally block, even if the assertion fails. It assumes the page shell renders independently of the API response and that the status element is removed or hidden after loading.</p>
+<pre><code>test('loading indicator clears when orders arrive', async ({ page }) =&gt; {
+  let release;
+  const gate = new Promise(resolve =&gt; { release = resolve; });
+  await page.route(endpoint, async route =&gt; {
+    await gate;
+    await route.fulfill({ status: 200, json: { orders: [order] } });
+  });
+  try {
+    await page.goto('/orders', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('status')).toContainText('Loading orders');
+  } finally {
+    release();
+  }
+  await expect(page.getByText('order-101', { exact: true })).toBeVisible();
+  await expect(page.getByRole('status')).toBeHidden();
+});</code></pre>
+<p>Do not use this pattern when navigation itself depends on the held response, such as server-side rendering that waits for data before returning HTML. Browser interception does not automatically intercept requests made by the application server.</p>
+<h2>4. Distinguish HTTP errors from transport failures</h2>
+<p>A 503 response is an HTTP response with a status and potentially a body. A transport failure is different: the browser may receive no HTTP response at all. Exercise both when the product promises distinct behavior.</p>
+<pre><code>await page.route('**/api/orders', route =&gt;
+  route.abort('failed')
+);</code></pre>
+<p>Assert the user-facing message, whether existing data is retained, and whether recovery is possible. Do not assume a failed network request means a write did not occur: a server might have processed a request before the connection failed. For write operations, test duplicate prevention and reconciliation separately against an authorized test backend.</p>
+<h2>5. Prevent mocks from hiding regressions</h2>
+<ul><li>Use narrow URL patterns and check request methods when multiple operations share a URL. Pass unrelated requests through with route.continue().</li><li>Keep fixtures small but realistic. Include required fields, relevant optional fields and meaningful boundary values.</li><li>Keep mocked tests separate from real integration tests through naming, tags or project configuration.</li><li>Use fresh test contexts and avoid shared mutable fixture state between parallel tests.</li><li>When service workers intercept requests, consider setting Playwright's serviceWorkers option to block for the mocking project, provided service-worker behavior is not the subject of the test.</li></ul>
+<p>Playwright routing disables HTTP caching, so a routed test is not evidence of real cache behavior. A browser route also cannot validate a server-to-server dependency. Maintain separate tests for those risks. Avoid recording production traffic or credentials into fixture files.</p>
+<h2>6. Create a risk-based execution plan</h2>
+<p>Run deterministic failure-state tests in the pull-request pipeline. Run a smaller set of real end-to-end tests against a controlled integration environment to validate actual connectivity and contract compatibility. For release-critical workflows, combine both kinds of evidence with exploratory testing of unexpected transitions.</p>
+<p>When a mocked test fails, investigate the UI behavior, request matching and fixture assumptions. When an integration test fails, investigate the backend, data and environment as well. Label the evidence so a release reviewer can tell which boundary was exercised.</p>
+<h2>Review checklist</h2>
+<ul><li>Each mock corresponds to a documented user-facing risk.</li><li>Routes are installed before the relevant request.</li><li>Assertions cover failure, recovery and meaningful visible outcomes.</li><li>Loading tests use controlled synchronization rather than fixed sleeps.</li><li>Fixtures contain synthetic data and match the agreed contract.</li><li>Real integration tests remain in place for critical backend behavior.</li></ul>
+<div class="callout"><strong>Free QAFlex Studio resources</strong><p>Review your coverage with the <a href="/resources/qaflex-api-coverage-checklist.pdf">API Coverage Checklist (PDF)</a> and the <a href="/resources/qaflex-playwright-reliability-checklist.pdf">Playwright Reliability Checklist (PDF)</a>.</p></div>
+<h2>Related guides and documentation</h2>
+<p>Read <a href="/blog/build-api-regression-suite.html">How to Build a Useful API Regression Suite</a>, <a href="/blog/reduce-flaky-playwright-tests.html">How to Reduce Flaky Playwright Tests</a> and <a href="/blog/playwright-github-actions-ci-pipeline.html">Build a Reliable Playwright CI Pipeline with GitHub Actions</a>. Consult the official <a href="https://playwright.dev/docs/mock">Playwright mocking guide</a> and <a href="https://playwright.dev/docs/network">network documentation</a> for supported routing options.</p>
+<p class="muted">Examples are illustrative and require adaptation to the application contract and test environment.</p>
+<p><a href="/blog/">Back to the QAFlex Studio Blog</a></p>
+</article></div></main>
+<footer class="footer"><div class="wrap">Copyright 2026 QAFlex Studio | <a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="/contact.html">Contact</a></div></footer>
+</body></html>
