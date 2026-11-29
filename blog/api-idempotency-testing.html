@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="index,follow">
+<meta name="theme-color" content="#0d1726">
+<link rel="stylesheet" href="/blog/blog.css">
+<title>How to Test API Idempotency and Prevent Duplicate Writes | QAFlex Studio</title>
+<meta name="description" content="Design API regression tests for repeated POST requests, idempotency keys, concurrent retries, payload conflicts and durable duplicate prevention.">
+<link rel="canonical" href="https://qaflex-studio-site.pages.dev/blog/api-idempotency-testing.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="How to Test API Idempotency and Prevent Duplicate Writes">
+<meta property="og:description" content="Design API regression tests for repeated POST requests, idempotency keys, concurrent retries, payload conflicts and durable duplicate prevention.">
+<meta property="og:url" content="https://qaflex-studio-site.pages.dev/blog/api-idempotency-testing.html">
+</head>
+<body>
+<header class="site-header"><div class="wrap nav"><a class="brand" href="/">QA<span>FLEX</span> STUDIO</a><nav class="nav-links" aria-label="Main navigation"><a href="/blog/">Blog</a><a href="/tools.html">Free QA Tools</a><a href="/#free-resources">Checklists</a></nav></div></header>
+<section class="hero"><div class="wrap"><div class="eyebrow">API Testing</div><h1>How to Test API Idempotency and Prevent Duplicate Writes</h1><p>Verify that retries cannot create duplicate business operations.</p><p class="meta">QAFlex Studio | 29 November 2026 | 8-minute read</p></div></section>
+<main class="section"><div class="wrap"><article class="article">
+<p>A customer submits an order, the server commits it, and the connection drops before the response arrives. The client retries. If the service treats every request as a new operation, the customer may receive two orders or two charges. A successful status code alone cannot tell a QA engineer whether this risk is controlled.</p>
+<h2>1. Define the contract before writing tests</h2>
+<p>HTTP idempotency means that the intended server effect of multiple identical requests is the same as that of one request. It does not require identical response bodies or status codes. PUT and DELETE are defined as idempotent methods; POST is not inherently idempotent, but an application can provide duplicate protection through an explicit contract.</p>
+<p>For a hypothetical order API, assume POST /orders accepts an Idempotency-Key header, scoped to the authenticated customer and operation. The first request creates an order and returns 201 with its ID. Replaying the same key and payload returns 200 or 201 with the original ID. Reusing the key with a different payload returns 409. These are example product decisions, not universal HTTP requirements. Agree on retention, concurrent request behavior, error handling and key scope with developers before asserting them.</p>
+<h2>2. Verify the effect, not just the response</h2>
+<p>The following JavaScript example uses Playwright APIRequestContext through the request fixture. Configure baseURL and test credentials in the test environment. The example assumes a seeded SKU, an isolated customer, a unique client reference and a test-only or authorized read endpoint that returns all matching orders, without pagination or delayed visibility. Adapt these assumptions to your service. Never run order creation tests against production payment systems.</p>
+<pre><code>import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+
+async function submit(request, key, data) {
+  return request.post('/orders', {
+    headers: { 'Idempotency-Key': key },
+    data,
+    maxRetries: 0
+  });
+}
+
+async function assertSingleOrder(request, ref, id) {
+  const response = await request.get('/orders', {
+    params: { clientReference: ref }
+  });
+  expect(response.status()).toBe(200);
+  const { orders } = await response.json();
+  expect(orders).toHaveLength(1);
+  expect(orders[0].id).toBe(id);
+}
+
+test('replaying a request creates only one order', async ({ request }) =&gt; {
+  const key = randomUUID();
+  const data = {
+    sku: 'QA-SKU', quantity: 1, clientReference: randomUUID()
+  };
+  const first = await submit(request, key, data);
+  expect(first.status()).toBe(201);
+  const original = await first.json();
+  expect(original.id).toEqual(expect.any(String));
+
+  const replay = await submit(request, key, data);
+  expect([200, 201]).toContain(replay.status());
+  expect((await replay.json()).id).toBe(original.id);
+  await assertSingleOrder(request, data.clientReference, original.id);
+});</code></pre>
+<p>The final assertion is essential: returning the original ID is insufficient if a second database record, inventory reservation or notification was created. Add authorized observations of those effects when they are part of the business contract. For eventually consistent reads, use bounded polling and a documented observation window rather than a fixed sleep; an early successful read cannot exclude a later duplicate.</p>
+<h2>3. Exercise conflicting payloads and concurrent retries</h2>
+<pre><code>test('same key with changed payload is rejected', async ({ request }) =&gt; {
+  const key = randomUUID();
+  const data = {
+    sku: 'QA-SKU', quantity: 1, clientReference: randomUUID()
+  };
+  const first = await submit(request, key, data);
+  expect(first.status()).toBe(201);
+  const original = await first.json();
+
+  const conflict = await submit(request, key, { ...data, quantity: 2 });
+  expect(conflict.status()).toBe(409);
+  await assertSingleOrder(request, data.clientReference, original.id);
+});
+
+test('parallel submissions converge on one order', async ({ request }) =&gt; {
+  const key = randomUUID();
+  const data = {
+    sku: 'QA-SKU', quantity: 1, clientReference: randomUUID()
+  };
+  const responses = await Promise.all([
+    submit(request, key, data),
+    submit(request, key, data)
+  ]);
+  for (const response of responses) {
+    expect([200, 201]).toContain(response.status());
+  }
+  const [a, b] = await Promise.all(responses.map(r =&gt; r.json()));
+  expect(a.id).toEqual(expect.any(String));
+  expect(b.id).toBe(a.id);
+  await assertSingleOrder(request, data.clientReference, a.id);
+});</code></pre>
+<p>The parallel example assumes the service waits for an in-flight operation and returns its result. If the documented behavior instead returns an in-progress conflict, assert that response and retry according to the contract. Promise.all starts requests concurrently but does not guarantee overlap inside the server. To reliably reproduce a race, use a controlled test-environment synchronization point or repeat under a bounded workload. Verify that conflicting payloads also leave the original quantity unchanged.</p>
+<h2>4. Cover the failure windows</h2>
+<ul><li>Before commit: inject a controlled failure and verify that retry behavior follows the documented policy.</li><li>After commit but before response: use a test proxy or server fault hook to drop the response after persistence, then replay the same key and inspect durable effects.</li><li>Across process restarts: confirm duplicate protection survives a restart if the contract promises durable keys.</li><li>Across customers: verify that one customer cannot retrieve another customer's response by supplying the same key.</li><li>After key expiration: use a controllable test clock or short configured retention period and assert the documented behavior.</li><li>Different keys: confirm legitimate independent orders are not accidentally suppressed; use distinct client references and verify both records.</li></ul>
+<p>Mocking a browser response is useful for testing the retry interface, but it cannot establish whether the real backend committed an operation. Keep server-side fault tests and browser recovery tests separate. If a downstream payment provider or queue participates, use its sandbox or an authorized test double and inspect its own duplicate handling.</p>
+<h2>5. Make the tests maintainable in CI</h2>
+<p>Generate unique keys and references per test, but reuse the exact key within a replay scenario. Disable automatic transport retries when measuring explicit request attempts. Keep test data isolated per worker and use an approved cleanup fixture or disposable environment. Cleanup must not run before asynchronous effects have been observed.</p>
+<p>Run sequential replay and payload conflict tests on pull requests. Run concurrency, restart and fault-injection scenarios in a controlled integration pipeline with clear resource limits. Record the request correlation ID, response status, order ID and observed side-effect counts in failure evidence. Redact authorization headers, customer data and sensitive payloads from logs.</p>
+<h2>6. Release review checklist</h2>
+<ul><li>The key scope, retention and replay response contract are documented.</li><li>Sequential and concurrent retries produce the expected durable effect.</li><li>Changed payloads cannot silently alter an existing operation.</li><li>Timeouts after commit and downstream duplicate effects are covered.</li><li>Authorization is checked on every replay.</li><li>Test reports distinguish verified behavior from untested failure windows.</li></ul>
+<div class="callout"><strong>Free QAFlex Studio resources</strong><p>Use the <a href="/resources/qaflex-api-coverage-checklist.pdf">API Coverage Checklist (PDF)</a> to review negative and data integrity coverage, and the <a href="/resources/qaflex-release-readiness-checklist.pdf">Release Readiness Checklist (PDF)</a> to record remaining risks.</p></div>
+<h2>Related guides and documentation</h2>
+<p>Read <a href="/blog/build-api-regression-suite.html">How to Build a Useful API Regression Suite</a>, <a href="/blog/playwright-network-mocking.html">Test API Failure States in Playwright with Network Mocking</a> and <a href="/blog/qa-release-readiness-checklist.html">A Practical QA Release Readiness Checklist</a>. For protocol semantics, consult <a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2">RFC 9110, section 9.2.2</a>. For request options, see the <a href="https://playwright.dev/docs/api/class-apirequestcontext">Playwright APIRequestContext documentation</a>.</p>
+<p class="muted">Examples are illustrative and require a compatible Playwright version, an authorized test environment and the stated API contract.</p><p><a href="/blog/">Back to the QAFlex Studio Blog</a></p>
+</article></div></main>
+<footer class="footer"><div class="wrap">Copyright 2026 QAFlex Studio | <a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="/contact.html">Contact</a></div></footer>
+</body></html>
