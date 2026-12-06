@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="index,follow">
+<meta name="theme-color" content="#0d1726">
+<link rel="stylesheet" href="/blog/blog.css">
+<title>How to Test API Authorization with Playwright | QAFlex Studio</title>
+<meta name="description" content="Build repeatable API authorization tests with two isolated users, ownership checks, denied writes and role-based regression coverage.">
+<link rel="canonical" href="https://qaflex-studio-site.pages.dev/blog/playwright-api-authorization-testing.html">
+<meta property="og:type" content="article">
+<meta property="og:title" content="How to Test API Authorization with Playwright">
+<meta property="og:description" content="Build repeatable API authorization tests with two isolated users, ownership checks, denied writes and role-based regression coverage.">
+<meta property="og:url" content="https://qaflex-studio-site.pages.dev/blog/playwright-api-authorization-testing.html">
+</head>
+<body>
+<header class="site-header"><div class="wrap nav"><a class="brand" href="/">QA<span>FLEX</span> STUDIO</a><nav class="nav-links" aria-label="Main navigation"><a href="/blog/">Blog</a><a href="/tools.html">Free QA Tools</a><a href="/#free-resources">Checklists</a></nav></div></header>
+<section class="hero"><div class="wrap"><div class="eyebrow">API Testing</div><h1>How to Test API Authorization with Playwright</h1><p>Build repeatable API authorization tests with two isolated users, ownership checks, denied writes and role-based regression coverage.</p><p class="meta">QAFlex Studio | 6 December 2026 | 8-minute read</p></div></section>
+<main class="section"><div class="wrap"><article class="article">
+<p>A passing login test proves that a user can authenticate, not that the user can access only the records permitted by policy. Authorization regressions often appear when a new endpoint reuses an existing data-access method without applying the same ownership rules. A small suite of controlled cross-user tests can make those regressions visible before release.</p>
+<h2>1. Translate the access policy into test cases</h2>
+<p>Start with a fictional document service in a disposable QA environment. Alice and Bob are separate ordinary users. Each can create, read, update and delete their own private documents. Neither may access the other's private records. A separate administrator role may perform only the operations explicitly granted by the product policy. Shared documents have their own permission rules. Do not assume that administrator access is unlimited.</p>
+<p>OWASP describes broken object-level authorization as a failure to enforce permissions on the requested object. Function-level authorization is a separate question: whether the identity may invoke the operation at all. Test both. Random identifiers are useful but do not replace permission checks.</p>
+<h2>2. Establish positive controls before negative tests</h2>
+<p>Use two independently provisioned accounts with known roles and separate request contexts. Verify both identities using your service's identity endpoint and prove that both can access their own records. A denied request from an expired token is not evidence of correct ownership enforcement. Seed a unique private record per test and obtain its identifier through the owner's authorized response, never by scanning a real service.</p>
+<p>Agree on the exact denial contract. This example assumes a valid but unauthorized identity receives 404 to conceal record existence, an owner receives 200 for reads and 204 for deletion, and creation returns 201 with a string identifier. Some APIs use 403 instead; assert the documented result rather than accepting every error. An unauthenticated request is a separate scenario.</p>
+<h2>3. Implement a cross-user regression in Playwright</h2>
+<p>The following JavaScript example uses independent APIRequestContext instances. Supply short-lived QA-only credentials through protected environment variables and restrict the base URL to an approved test environment. The example assumes a synchronous document API, a disposable dataset, and a fixture that verifies the identities before this test runs. Never use real customer documents or production credentials.</p>
+<pre><code>import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+
+test('private documents enforce ownership', async ({ playwright }) =&gt; {
+  const baseURL = process.env.QA_API_URL;
+  const aToken = process.env.QA_USER_A_TOKEN;
+  const bToken = process.env.QA_USER_B_TOKEN;
+  if (!baseURL || !aToken || !bToken || aToken === bToken)
+    throw new Error('Configure two distinct QA identities');
+
+  const a = await playwright.request.newContext({
+    baseURL, extraHTTPHeaders: { Authorization: 'Bearer ' + aToken }
+  });
+  let b;
+  let id;
+  try {
+    b = await playwright.request.newContext({
+      baseURL, extraHTTPHeaders: { Authorization: 'Bearer ' + bToken }
+    });
+    const original = 'qa-' + randomUUID();
+    const created = await a.post('/documents', {
+      data: { title: original, visibility: 'private' }
+    });
+    expect(created.status()).toBe(201);
+    id = (await created.json()).id;
+    expect(id).toEqual(expect.any(String));
+    const path = '/documents/' + encodeURIComponent(id);
+    const own = await a.get(path);
+    expect(own.status()).toBe(200);
+    expect((await own.json()).title).toBe(original);
+
+    expect((await b.get(path)).status()).toBe(404);
+    expect((await b.patch(path, {
+      data: { title: 'unauthorized change' }
+    })).status()).toBe(404);
+    expect((await b.delete(path)).status()).toBe(404);
+
+    const after = await a.get(path);
+    expect(after.status()).toBe(200);
+    expect((await after.json()).title).toBe(original);
+  } finally {
+    try {
+      if (id) {
+        const cleanup = await a.delete('/documents/' + encodeURIComponent(id));
+        expect(cleanup.status()).toBe(204);
+      }
+    } finally {
+      await Promise.all([a.dispose(), ...(b ? [b.dispose()] : [])]);
+    }
+  }
+});</code></pre>
+<p>The final owner read checks that the rejected operations did not alter or remove the record. For asynchronous systems, add an authorized audit observation over the documented processing window. Also verify that denied responses contain no document fields or sensitive metadata. If cleanup fails, report it and use the environment's approved cleanup process; do not hide the failure.</p>
+<h2>4. Extend the matrix beyond a single endpoint</h2>
+<ul><li>Owner and non-owner: cover read, update, delete, download and share actions independently.</li><li>Tenant isolation: create records in two test tenants and verify the same boundaries in both directions.</li><li>List and search: assert that private records are absent from another user's results, including pagination and exports.</li><li>Role boundaries: use an ordinary account and a separately provisioned privileged account to verify restricted operations with positive controls.</li><li>Permission changes: grant and revoke access in the test environment and verify behavior after the documented propagation interval.</li><li>Batch operations: confirm mixed authorized and unauthorized records follow the documented atomicity or partial-success policy.</li></ul>
+<p>Test identifiers in the actual request locations used by your service, including nested resources. For a rejected write, inspect the authorized record and relevant audit or downstream effects. For a rejected read, check both status and response shape. Keep property-level permissions in a separate matrix: a user allowed to update a title may still be forbidden to change ownership.</p>
+<h2>5. Make failures actionable in CI</h2>
+<p>Keep a compact set of ownership and role tests in pull-request validation. Run larger tenant and permission-transition matrices in a controlled integration environment. Use unique records per worker and avoid shared mutable fixtures. A setup failure should fail the test rather than produce a misleading authorization pass. Record the operation, expected policy, actual status and a safe correlation identifier; redact tokens and document contents. Do not upload raw request traces containing credentials.</p>
+<p>Review failures with the service owner. A 500 response is not a successful denial, and a 404 alone does not establish that a write was prevented. Report which identities, operations and effects were verified and which remain untested.</p>
+<h2>6. Release review checklist</h2>
+<ul><li>Each sensitive operation has an explicit permission policy and positive control.</li><li>Cross-user and cross-tenant tests use isolated, authorized QA fixtures.</li><li>Denied writes leave durable state unchanged.</li><li>Denied reads and list responses do not disclose private fields.</li><li>Role changes and asynchronous effects follow documented timing.</li><li>Credentials and sensitive payloads are excluded from test artifacts.</li></ul>
+<div class="callout"><strong>Free QAFlex Studio resources</strong><p>Use the <a href="/resources/qaflex-api-coverage-checklist.pdf">API Coverage Checklist (PDF)</a> to map negative cases and the <a href="/resources/qaflex-release-readiness-checklist.pdf">Release Readiness Checklist (PDF)</a> to document residual risks. Explore the <a href="/api-tool.html">free API testing helper</a> for planning request coverage.</p></div>
+<h2>Related guides and primary references</h2><p>Read <a href="/blog/build-api-regression-suite.html">How to Build a Useful API Regression Suite</a> and <a href="/blog/api-idempotency-testing.html">How to Test API Idempotency and Prevent Duplicate Writes</a>. Consult <a href="https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/">OWASP API1:2023</a> and the <a href="https://playwright.dev/docs/api/class-apirequestcontext">Playwright APIRequestContext documentation</a>.</p><p class="muted">The example is illustrative and requires the stated API contract and authorized test fixtures.</p><p><a href="/blog/">Back to the QAFlex Studio Blog</a></p>
+</article></div></main>
+<footer class="footer"><div class="wrap">Copyright 2026 QAFlex Studio | <a href="/privacy.html">Privacy</a><a href="/terms.html">Terms</a><a href="/contact.html">Contact</a></div></footer>
+</body></html>
