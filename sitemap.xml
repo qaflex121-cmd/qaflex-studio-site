@@ -1,24 +1,24 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://qaflex-studio-site.pages.dev/</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/qa-tool.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/api-tool.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/json-tool.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/regex-tool.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/status-codes.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/tools.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/about.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/contact.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/privacy.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/terms.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/ai-qa-agents.html</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/qa-tool</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/api-tool</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/json-tool</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/regex-tool</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/status-codes</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/tools</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/about</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/contact</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/privacy</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/terms</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/ai-qa-agents</loc></url>
   <url><loc>https://qaflex-studio-site.pages.dev/realrep/</loc></url>
   <url><loc>https://qaflex-studio-site.pages.dev/blog/</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/blog/reduce-flaky-playwright-tests.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/blog/build-api-regression-suite.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/blog/qa-release-readiness-checklist.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/blog/playwright-accessibility-testing-axe-core.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/blog/playwright-github-actions-ci-pipeline.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/blog/playwright-network-mocking.html</loc></url>
-  <url><loc>https://qaflex-studio-site.pages.dev/blog/api-idempotency-testing.html</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/blog/reduce-flaky-playwright-tests</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/blog/build-api-regression-suite</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/blog/qa-release-readiness-checklist</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/blog/playwright-accessibility-testing-axe-core</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/blog/playwright-github-actions-ci-pipeline</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/blog/playwright-network-mocking</loc></url>
+  <url><loc>https://qaflex-studio-site.pages.dev/blog/api-idempotency-testing</loc></url>
 </urlset>
